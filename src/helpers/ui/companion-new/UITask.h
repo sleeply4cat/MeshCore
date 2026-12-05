@@ -112,6 +112,12 @@ class UITask : public AbstractUITask {
 
 public:
 
+  UITask(mesh::MainBoard* board) : AbstractUITask(board), _display(NULL), _sensors(NULL) {
+    next_batt_chck = _next_refresh = 0;
+    ui_started_at = 0;
+    curr = spectrum = NULL;
+  }
+
   UITask(mesh::MainBoard* board, DisplayDriver* display) : AbstractUITask(board), _display(display), _sensors(NULL) {
     next_batt_chck = _next_refresh = 0;
     ui_started_at = 0;
