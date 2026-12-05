@@ -31,6 +31,16 @@
   #define UI_DISCOVER_SCREEN  1
 #endif
 
+#ifndef UI_SPECTRUM_PAGE   // the spectrum page, where its scan can run in a task of its own (FreeRTOS)
+  #if defined(NRF52_PLATFORM) || defined(ESP32)
+    #define UI_SPECTRUM_PAGE 1
+  #endif
+#endif
+// the page's stream to a BLE client next to the app (SpectrumBLEService, set up in main.cpp)
+#if !defined(SPECTRUM_BLE) && UI_SPECTRUM_PAGE == 1 && defined(BLE_PIN_CODE)
+  #define SPECTRUM_BLE 1
+#endif
+
 #if UI_DISCOVER_SCREEN
   #ifdef UI_RECENT_LIST_SIZE
     #define DISCOVERED_NODES_TABLE_SIZE UI_RECENT_LIST_SIZE
@@ -83,6 +93,7 @@ class UITask : public AbstractUITask {
   UIScreen* splash;
   UIScreen* home;
   UIScreen* msg_preview;
+  UIScreen* spectrum;
   UIScreen* curr;
 
   void userLedHandler();
@@ -101,15 +112,24 @@ class UITask : public AbstractUITask {
 
 public:
 
-  UITask(mesh::MainBoard* board, DisplayDriver* display = NULL) : AbstractUITask(board), _display(display), _sensors(NULL) {
+  UITask(mesh::MainBoard* board, DisplayDriver* display) : AbstractUITask(board), _display(display), _sensors(NULL) {
     next_batt_chck = _next_refresh = 0;
     ui_started_at = 0;
-    curr = NULL;
+    curr = spectrum = NULL;
+  }
+  UITask(mesh::MainBoard* board, MultiSerialInterface* interfaceManager) : AbstractUITask(board, interfaceManager), _display(NULL), _sensors(NULL) {
+    next_batt_chck = _next_refresh = 0;
+    ui_started_at = 0;
+    curr = spectrum = NULL;
   }
   void begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* node_prefs, MultiSerialInterface* serial,
              BaseChatMesh* mesh, uint32_t ble_pin, const char* ver, const char* build_date);
 
   void gotoHomeScreen() { setCurrScreen(home); }
+  void gotoSpectrumScreen();
+  void startSpectrumForClient();      // the spectrum for the BLE client alone, not on the display
+  void releaseRadio();
+  void triggerRefresh() { _next_refresh = 0; }
   void showAlert(const char* text, int duration_millis);
   int  getMsgCount() const { return _msgcount; }
   bool hasDisplay() const { return _display != NULL; }
@@ -144,6 +164,7 @@ public:
   // from AbstractUITask
   void notify(UIEventType t = UIEventType::none) override;
   void loop() override;
+  bool isRadioBorrowed() const;   // the spectrum view has the radio
 
   void shutdown(bool restart = false);
 };

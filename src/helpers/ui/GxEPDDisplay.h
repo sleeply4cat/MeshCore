@@ -15,6 +15,13 @@
 #include <CRC32.h>
 
 #include "DisplayDriver.h"
+#ifdef EINK_FAST_PARTIAL
+  // the fast partial refresh for live views: made for, and checked on, the GDEM0213B74 (SSD1680) alone, whose
+  // GxEPD2_213_B74 it replaces (Mesh Pocket, Wio Tracker L1 E-ink)
+  #include "GxEPD2_213_B74_Fast.h"
+  #undef EINK_DISPLAY_MODEL
+  #define EINK_DISPLAY_MODEL GxEPD2_213_B74_Fast
+#endif
 
 class GxEPDDisplay : public DisplayDriver {
 
@@ -33,6 +40,7 @@ class GxEPDDisplay : public DisplayDriver {
 #endif
   bool _init = false;
   bool _isOn = false;
+  bool _native_drawn = false;
   uint16_t _curr_color;
   CRC32 display_crc;
   int last_display_crc_value = 0;
@@ -76,5 +84,13 @@ public:
   void drawXbm(int x, int y, const uint8_t* bits, int w, int h) override;
   void drawSleepIcon();
   uint16_t getTextWidth(const char* str) override;
+  int nativeWidth() override { return display.width(); }
+  int nativeHeight() override { return display.height(); }
+  int toNativeY(int y) override { return y * scale_y; }
+  void fillRectNative(int x, int y, int w, int h) override;
+#ifdef EINK_FAST_PARTIAL
+  bool setFastRefresh(bool fast) override { display.epd2.setFastPartial(fast); return true; }
+  bool wipe() override { return display.epd2.wipeWhite(); }
+#endif
   void endFrame() override;
 };

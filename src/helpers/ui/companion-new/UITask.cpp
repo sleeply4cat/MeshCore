@@ -37,6 +37,13 @@
 
 #include "icons.h"
 
+#if UI_SPECTRUM_PAGE == 1
+#include "../../../../examples/companion_radio/SpectrumView.h"
+#if SPECTRUM_BLE
+#include "../../../../examples/companion_radio/SpectrumBLEStream.h"
+#endif
+#endif
+
 class SplashScreen : public UIScreen {
   UITask* _task;
   unsigned long dismiss_after;
@@ -138,6 +145,9 @@ class HomeScreen : public UIScreen {
 #endif
 #if UI_DISCOVER_SCREEN
     DISCOVERY,
+#endif
+#if UI_SPECTRUM_PAGE == 1
+    SPECTRUM,
 #endif
 #ifndef UI_NO_HIBERNATE
     SHUTDOWN,
@@ -673,6 +683,19 @@ public:
         display.drawTextCentered(display.width() / 2, y, "discover: " PRESS_LABEL);
       }
 #endif
+#if UI_SPECTRUM_PAGE == 1
+    } else if (_page == HomePage::SPECTRUM) {
+      static const uint8_t bars[] = { 2, 3, 2, 4, 3, 5, 9, 14, 9, 5, 3, 2, 3, 4, 2, 3 };
+      display.setColor(UIColor::corp_blue);
+      int x0 = (display.width() - 32) / 2;
+      for (int i = 0; i < (int)sizeof(bars); i++) {
+        display.fillRect(x0 + i * 2, 40 - bars[i] * 2, 2, bars[i] * 2);
+      }
+      display.fillRect(x0, 40, 32, 1);
+      display.setColor(UIColor::secondary_txt);
+      display.setTextSize(1);
+      display.drawTextCentered(display.width() / 2, 64 - 11, "spectrum: " PRESS_LABEL);
+#endif
 #ifndef UI_NO_HIBERNATE
     } else if (_page == HomePage::SHUTDOWN) {
       display.setColor(UIColor::corp_blue);
@@ -756,6 +779,12 @@ public:
     }
     if (c == KEY_SELECT && _page == HomePage::DISCOVERY) {
       _node_prefs->ui_nd_name = !_node_prefs->ui_nd_name;
+      return true;
+    }
+#endif
+#if UI_SPECTRUM_PAGE == 1
+    if (c == KEY_ENTER && _page == HomePage::SPECTRUM) {
+      _task->gotoSpectrumScreen();
       return true;
     }
 #endif
@@ -860,6 +889,43 @@ public:
   }
 };
 
+#if UI_SPECTRUM_PAGE == 1
+class SpectrumScreen : public UIScreen, SpectrumView::Host {
+  UITask* _task;
+  SpectrumView _view;
+  bool _for_client = false;
+#if SPECTRUM_BLE
+  SpectrumBLEStream _ble;
+#endif
+public:
+  SpectrumScreen(UITask* task, NodePrefs* prefs) : _task(task), _view(this, prefs) {
+#if SPECTRUM_BLE
+    _view.setStream(&_ble);
+#endif
+  }
+  void spectrumAlert(const char* text, int duration_ms) override { _task->showAlert(text, duration_ms); _task->triggerRefresh(); }
+  void spectrumExit() override { if (_for_client) stop(); else _task->gotoHomeScreen(); }
+  void spectrumOpen() override { _task->startSpectrumForClient(); }
+  bool spectrumOnDevice() override { return !_for_client; }
+#if SPECTRUM_BLE
+  void streamLoop() { _view.streamLoop(); if (_for_client && _view.isOpen() && !_ble.hasSubscribers()) stop(); }
+#endif
+  bool ownsRadio() const { return _view.ownsRadio(); }
+  bool isOpen() const { return _view.isOpen(); }
+  bool isForClient() const { return _for_client && _view.isOpen(); }
+  void start(DisplayDriver* d, bool for_client) { _for_client = for_client; _view.start(d); }
+  void stop() { _view.stop(); }
+  void poll() override { _view.poll(); }
+  int render(DisplayDriver& d) override { return _view.render(d); }
+  bool handleInput(char c) override {
+    if (c == KEY_NEXT || c == KEY_RIGHT) return _view.act(SpectrumView::ZOOM_OUT);
+    if (c == KEY_PREV || c == KEY_LEFT) return _view.act(SpectrumView::ZOOM_IN);
+    if (c == KEY_ENTER || c == KEY_CANCEL) return _view.act(SpectrumView::EXIT);
+    return false;
+  }
+};
+#endif
+
 void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* node_prefs, MultiSerialInterface* serial,
                    BaseChatMesh* mesh, uint32_t ble_pin, const char* ver, const char* build_date)
 {
@@ -903,6 +969,9 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   splash = new SplashScreen(this, ver, build_date);
   home = new HomeScreen(this, &rtc_clock, sensors, node_prefs);
   msg_preview = new MsgPreviewScreen(this, &rtc_clock);
+#if UI_SPECTRUM_PAGE == 1
+  spectrum = new SpectrumScreen(this, node_prefs);
+#endif
   setCurrScreen(splash);
 }
 
@@ -1031,6 +1100,11 @@ void UITask::userLedHandler() {
 }
 
 void UITask::setCurrScreen(UIScreen* c) {
+#if UI_SPECTRUM_PAGE == 1
+  if (spectrum != NULL && curr == spectrum && c != spectrum) {
+    static_cast<SpectrumScreen*>(spectrum)->stop();
+  }
+#endif
   curr = c;
   _next_refresh = 100;
 }
@@ -1039,6 +1113,9 @@ void UITask::setCurrScreen(UIScreen* c) {
   hardware-agnostic pre-shutdown activity should be done here
 */
 void UITask::shutdown(bool restart){
+#if UI_SPECTRUM_PAGE == 1
+  releaseRadio();
+#endif
 
   #ifdef PIN_BUZZER
   /* note: we have a choice here -
@@ -1063,6 +1140,31 @@ void UITask::shutdown(bool restart){
     _board->powerOff();
   }
 }
+
+#if UI_SPECTRUM_PAGE == 1
+void UITask::gotoSpectrumScreen() {
+  if (spectrum == NULL) return;
+  if (static_cast<SpectrumScreen*>(spectrum)->isForClient()) static_cast<SpectrumScreen*>(spectrum)->stop();
+  static_cast<SpectrumScreen*>(spectrum)->start(_display, false);
+  setCurrScreen(spectrum);
+}
+
+void UITask::startSpectrumForClient() {
+  if (spectrum == NULL || static_cast<SpectrumScreen*>(spectrum)->isOpen()) return;
+  static_cast<SpectrumScreen*>(spectrum)->start(NULL, true);
+  showAlert("Spectrum on BLE", 2000);
+  triggerRefresh();
+}
+
+void UITask::releaseRadio() {
+  if (spectrum != NULL && curr == spectrum) gotoHomeScreen();
+  else if (spectrum != NULL) static_cast<SpectrumScreen*>(spectrum)->stop();
+}
+
+bool UITask::isRadioBorrowed() const {
+  return spectrum != NULL && static_cast<SpectrumScreen*>(spectrum)->ownsRadio();
+}
+#endif
 
 bool UITask::isButtonPressed() const {
 #ifdef PIN_USER_BTN
@@ -1216,6 +1318,12 @@ void UITask::loop() {
   if (buzzer.isPlaying())  buzzer.loop();
 #endif
 
+#if SPECTRUM_BLE
+  if (spectrum != NULL) {
+    static_cast<SpectrumScreen*>(spectrum)->streamLoop();
+    if (curr != spectrum) static_cast<SpectrumScreen*>(spectrum)->poll();
+  }
+#endif
   if (curr) curr->poll();
 
   if (_display != NULL && _display->isOn()) {
@@ -1269,6 +1377,9 @@ void UITask::loop() {
     uint16_t milliVolts = getBattMilliVolts();
     if (milliVolts > 0 && milliVolts < AUTO_SHUTDOWN_MILLIVOLTS) {
       if(!board.isExternalPowered()) {
+#if UI_SPECTRUM_PAGE == 1
+        releaseRadio();
+#endif
         if (_display != NULL) {
           _display->startFrame();
           _display->setTextSize(2);
